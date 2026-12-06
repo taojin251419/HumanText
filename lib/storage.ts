@@ -1,4 +1,4 @@
-import type { HistoryRecord, StyleProfile, UsageLedger } from './types';
+import type { ApiCallUsage, HistoryRecord, StyleProfile, UsageLedger } from './types';
 
 const KEYS = {
   HISTORY: 'humantext_history_v1',
@@ -14,6 +14,7 @@ export const EMPTY_USAGE_LEDGER: UsageLedger = {
   totalOutputTokens: 0,
   totalTokens: 0,
   estimatedCostUsd: 0,
+  estimatedCostCny: 0,
   lastUpdatedAt: null,
   recentEvents: [],
 };
@@ -61,21 +62,23 @@ export function saveStyleProfiles(profiles: StyleProfile[]): void {
 }
 
 export function loadUsageLedger(): UsageLedger {
-  const data = safeReadJson<UsageLedger>(KEYS.USAGE, EMPTY_USAGE_LEDGER);
+  const data = safeReadJson<Partial<UsageLedger>>(KEYS.USAGE, EMPTY_USAGE_LEDGER);
   if (!data || typeof data.totalCalls !== 'number') return EMPTY_USAGE_LEDGER;
-  return data;
+  return {
+    totalCalls: data.totalCalls ?? 0,
+    totalInputTokens: data.totalInputTokens ?? 0,
+    totalOutputTokens: data.totalOutputTokens ?? 0,
+    totalTokens: data.totalTokens ?? 0,
+    estimatedCostUsd: data.estimatedCostUsd ?? 0,
+    estimatedCostCny: data.estimatedCostCny ?? 0,
+    lastUpdatedAt: data.lastUpdatedAt ?? null,
+    recentEvents: Array.isArray(data.recentEvents) ? data.recentEvents : [],
+  };
 }
 
 export function recordUsageEvent(
-  action: 'diagnose' | 'optimize' | 'style_extract',
-  usage: {
-    calls: number;
-    inputTokens: number;
-    outputTokens: number;
-    totalTokens: number;
-    model: string;
-    estimatedCostUsd: number | null;
-  }
+  action: 'diagnose' | 'optimize' | 'style_extract' | 'connection_test',
+  usage: ApiCallUsage
 ): UsageLedger {
   const current = loadUsageLedger();
   const next: UsageLedger = {
@@ -85,6 +88,9 @@ export function recordUsageEvent(
     totalTokens: current.totalTokens + usage.totalTokens,
     estimatedCostUsd: Number(
       (current.estimatedCostUsd + (usage.estimatedCostUsd ?? 0)).toFixed(6)
+    ),
+    estimatedCostCny: Number(
+      (current.estimatedCostCny + (usage.estimatedCostCny ?? 0)).toFixed(5)
     ),
     lastUpdatedAt: new Date().toISOString(),
     recentEvents: [
@@ -97,7 +103,8 @@ export function recordUsageEvent(
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
         totalTokens: usage.totalTokens,
-        estimatedCostUsd: usage.estimatedCostUsd,
+        estimatedCostUsd: usage.estimatedCostUsd ?? 0,
+        estimatedCostCny: usage.estimatedCostCny ?? 0,
       },
       ...current.recentEvents,
     ].slice(0, 40),

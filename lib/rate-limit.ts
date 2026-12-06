@@ -40,7 +40,6 @@ export class SlidingWindowRateLimiter {
     bucket.timestamps.push(now);
     this.buckets.set(key, bucket);
 
-    // Opportunistic cleanup to keep memory bounded
     if (this.buckets.size > 500) {
       for (const [k, b] of this.buckets.entries()) {
         if (b.timestamps.every((t) => t <= cutoff)) {
@@ -57,7 +56,68 @@ export class SlidingWindowRateLimiter {
   }
 }
 
+export class DailyCallQuotaGuard {
+  private dateKey: string;
+  private used: number = 0;
+  private readonly limit: number;
+
+  constructor(limit: number = APP_LIMITS.DAILY_CALL_LIMIT) {
+    this.limit = limit;
+    this.dateKey = this.formatDateKey(new Date());
+  }
+
+  private formatDateKey(date: Date): string {
+    return date.toISOString().slice(0, 10);
+  }
+
+  private rolloverIfNeeded(now: Date) {
+    const key = this.formatDateKey(now);
+    if (key !== this.dateKey) {
+      this.dateKey = key;
+      this.used = 0;
+    }
+  }
+
+  consume(count = 1, now = new Date()): {
+    allowed: boolean;
+    used: number;
+    limit: number;
+    remaining: number;
+    dateKey: string;
+  } {
+    this.rolloverIfNeeded(now);
+    if (this.used + count > this.limit) {
+      return {
+        allowed: false,
+        used: this.used,
+        limit: this.limit,
+        remaining: Math.max(0, this.limit - this.used),
+        dateKey: this.dateKey,
+      };
+    }
+    this.used += count;
+    return {
+      allowed: true,
+      used: this.used,
+      limit: this.limit,
+      remaining: Math.max(0, this.limit - this.used),
+      dateKey: this.dateKey,
+    };
+  }
+
+  getStats(now = new Date()): { used: number; limit: number; remaining: number; dateKey: string } {
+    this.rolloverIfNeeded(now);
+    return {
+      used: this.used,
+      limit: this.limit,
+      remaining: Math.max(0, this.limit - this.used),
+      dateKey: this.dateKey,
+    };
+  }
+}
+
 export const globalApiRateLimiter = new SlidingWindowRateLimiter();
+export const globalDailyQuotaGuard = new DailyCallQuotaGuard();
 
 export function extractClientKey(headers: Headers): string {
   const forwarded = headers.get('x-forwarded-for');

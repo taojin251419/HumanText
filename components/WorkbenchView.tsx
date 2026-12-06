@@ -11,6 +11,7 @@ import {
   RefreshCw,
   ScanSearch,
   Sparkles,
+  Square,
   Undo2,
 } from 'lucide-react';
 import { OPTIMIZATION_MODES, PLATFORM_PRESETS } from '@/lib/editorial-rules';
@@ -54,6 +55,7 @@ interface WorkbenchViewProps {
   error: string | null;
   onOptimize: () => void;
   onDiagnose: () => void;
+  onCancelTask: () => void;
   onSaveToHistory: () => void;
   savedNotice: boolean;
   isLongArticle: boolean;
@@ -89,6 +91,7 @@ export default function WorkbenchView({
   error,
   onOptimize,
   onDiagnose,
+  onCancelTask,
   onSaveToHistory,
   savedNotice,
   isLongArticle,
@@ -238,6 +241,18 @@ export default function WorkbenchView({
 
           {/* Primary Actions */}
           <div className="flex items-center gap-2">
+            {(isOptimizing || isDiagnosing) && (
+              <button
+                type="button"
+                onClick={onCancelTask}
+                aria-label="取消当前请求"
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#DFC0C0] bg-[#FAF0F0] px-3 py-1.5 text-xs font-medium text-[#8C3333] transition-colors hover:bg-[#F3DFDF] dark:border-[#523030] dark:bg-[#2A1B1B] dark:text-[#EAA8A8] dark:hover:bg-[#382222] whitespace-nowrap"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                取消
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onDiagnose}
@@ -266,7 +281,7 @@ export default function WorkbenchView({
               ) : (
                 <Sparkles className="h-3.5 w-3.5" />
               )}
-              {isOptimizing ? '多阶段润色中…' : '开始润色'}
+              {isOptimizing ? '流式润色中…' : '开始润色'}
             </button>
           </div>
         </div>
@@ -294,7 +309,7 @@ export default function WorkbenchView({
             {currentModeMeta.shortDesc}
             {isLongArticle && ' · 已自动启用长文分段规划与跨段衔接'}
           </span>
-          <span>文章内容将发送至服务端模型 API 处理，服务端不记录文章全文日志</span>
+          <span>文章内容仅通过服务端发送至 DeepSeek 官方 API 处理，服务端不记录文章全文日志</span>
         </div>
       </div>
 

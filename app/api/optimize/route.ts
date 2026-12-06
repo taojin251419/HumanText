@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { DeepSeekServiceError } from '@/lib/deepseek-server';
 import { OPTIMIZATION_MODES, PLATFORM_PRESETS } from '@/lib/editorial-rules';
-import { GeminiServiceError } from '@/lib/gemini-server';
 import { runOptimizationPipeline } from '@/lib/pipeline';
 import {
   extractClientKey,
@@ -139,12 +139,24 @@ export async function POST(req: NextRequest) {
   const styleProfile = sanitizeStyleProfile(body.styleProfile);
 
   const encoder = new TextEncoder();
+  const streamAbort = new AbortController();
+
+  const onReqAbort = () => {
+    streamAbort.abort();
+  };
+  req.signal.addEventListener('abort', onReqAbort, { once: true });
 
   const stream = new ReadableStream({
     async start(controller) {
+      let closed = false;
       const sendEvent = (event: string, payload: unknown) => {
-        const chunk = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
-        controller.enqueue(encoder.encode(chunk));
+        if (closed || streamAbort.signal.aborted) return;
+        try {
+          const chunk = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+          controller.enqueue(encoder.encode(chunk));
+        } catch {
+          closed = true;
+        }
       };
 
       try {
@@ -156,26 +168,44 @@ export async function POST(req: NextRequest) {
             platformOptions,
             customInstruction,
             styleProfile,
+            signal: streamAbort.signal,
           },
           (progress) => {
             sendEvent('stage', progress);
+          },
+          (deltaEvent) => {
+            sendEvent('delta', deltaEvent);
           }
         );
 
         sendEvent('complete', result);
       } catch (err) {
         const serviceErr =
-          err instanceof GeminiServiceError
+          err instanceof DeepSeekServiceError
             ? err
-            : new GeminiServiceError('文章润色过程中发生异常，请稍后重试。', 502, 'OPTIMIZE_FAILED');
-        sendEvent('error', {
-          error: serviceErr.message,
-          code: serviceErr.code,
-          statusCode: serviceErr.statusCode,
-        });
+            : new DeepSeekServiceError('文章润色过程中发生异常，请稍后重试。', 502, 'OPTIMIZE_FAILED');
+
+        if (serviceErr.code !== 'REQUEST_CANCELLED') {
+          sendEvent('error', {
+            error: serviceErr.message,
+            code: serviceErr.code,
+            statusCode: serviceErr.statusCode,
+          });
+        }
       } finally {
-        controller.close();
+        req.signal.removeEventListener('abort', onReqAbort);
+        if (!closed) {
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed by client disconnect
+          }
+        }
       }
+    },
+    cancel() {
+      streamAbort.abort();
     },
   });
 

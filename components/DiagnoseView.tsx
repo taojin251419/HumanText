@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, Info, Loader2, ScanSearch } from 'lucide-react';
+import { ArrowRight, Info, Loader2, ScanSearch, Square } from 'lucide-react';
 import { DIAGNOSTIC_CATEGORIES, DIAGNOSIS_DISCLAIMER } from '@/lib/editorial-rules';
 import { computeTextHighlights } from '@/lib/text-utils';
 import type { DiagnosisResult, DiagnosticCategoryId } from '@/lib/types';
@@ -13,6 +13,7 @@ interface DiagnoseViewProps {
   isDiagnosing: boolean;
   error: string | null;
   onRunDiagnosis: () => void;
+  onCancelTask: () => void;
   onGoToWorkbench: () => void;
 }
 
@@ -23,6 +24,7 @@ export default function DiagnoseView({
   isDiagnosing,
   error,
   onRunDiagnosis,
+  onCancelTask,
   onGoToWorkbench,
 }: DiagnoseViewProps) {
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
@@ -65,6 +67,17 @@ export default function DiagnoseView({
         </div>
 
         <div className="flex items-center gap-2.5">
+          {isDiagnosing && (
+            <button
+              type="button"
+              onClick={onCancelTask}
+              aria-label="取消当前诊断"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#DFC0C0] bg-[#FAF0F0] px-3 py-2 text-xs font-medium text-[#8C3333] transition-colors hover:bg-[#F3DFDF] dark:border-[#523030] dark:bg-[#2A1B1B] dark:text-[#EAA8A8] whitespace-nowrap"
+            >
+              <Square className="h-3 w-3 fill-current" />
+              取消
+            </button>
+          )}
           <button
             type="button"
             onClick={onRunDiagnosis}

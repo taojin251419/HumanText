@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { APP_LIMITS } from '@/lib/config';
 import {
@@ -30,6 +30,7 @@ import type {
   ApiCallUsage,
   DiagnosisResult,
   HistoryRecord,
+  ModelRoutingPolicy,
   NavSection,
   OptimizationMode,
   OptimizationResult,
@@ -84,7 +85,8 @@ export default function AppShell() {
     INITIAL_PIPELINE_STAGES
   );
 
-  // Async Status
+  // Async Status & Active Request Cancellation Handle
+  const activeAbortRef = useRef<AbortController | null>(null);
   const [isDiagnosing, setIsDiagnosing] = useState(false);
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [progressPercent, setProgressPercent] = useState(0);
@@ -97,6 +99,18 @@ export default function AppShell() {
   const [styleProfiles, setStyleProfiles] = useState<StyleProfile[]>([]);
   const [usageLedger, setUsageLedger] = useState<UsageLedger>(EMPTY_USAGE_LEDGER);
   const [serverConfig, setServerConfig] = useState<ServerConfigInfo | null>(null);
+
+  const refreshServerConfig = useCallback(async () => {
+    try {
+      const res = await fetch('/api/config', { cache: 'no-store' });
+      if (res.ok) {
+        const cfg = (await res.json()) as ServerConfigInfo;
+        setServerConfig(cfg);
+      }
+    } catch {
+      // Ignore non-fatal config read error
+    }
+  }, []);
 
   // Hydrate persisted client preferences & fetch non-secret server config
   useEffect(() => {
@@ -118,7 +132,7 @@ export default function AppShell() {
       }
     });
 
-    fetch('/api/config')
+    fetch('/api/config', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((cfg: ServerConfigInfo | null) => {
         if (active && cfg) setServerConfig(cfg);
@@ -129,10 +143,10 @@ export default function AppShell() {
 
     return () => {
       active = false;
+      activeAbortRef.current?.abort();
     };
   }, []);
 
-  // Persist theme changes to <html> and localStorage
   const applyTheme = useCallback((next: 'light' | 'dark') => {
     setTheme(next);
     document.documentElement.classList.toggle('dark', next === 'dark');
@@ -190,12 +204,59 @@ export default function AppShell() {
   }, []);
 
   const handleRecordUsage = useCallback(
-    (action: 'diagnose' | 'optimize' | 'style_extract', usage: ApiCallUsage) => {
+    (
+      action: 'diagnose' | 'optimize' | 'style_extract' | 'connection_test',
+      usage: ApiCallUsage
+    ) => {
       const updated = recordUsageEvent(action, usage);
       setUsageLedger(updated);
+      void refreshServerConfig();
+    },
+    [refreshServerConfig]
+  );
+
+  const handleCancelActiveTask = useCallback(() => {
+    if (activeAbortRef.current) {
+      activeAbortRef.current.abort();
+      activeAbortRef.current = null;
+      setIsOptimizing(false);
+      setIsDiagnosing(false);
+      setProgressPercent(0);
+      setProgressLabel('已取消当前请求');
+      setStages((prev) =>
+        prev.map((s) => (s.status === 'running' ? { ...s, status: 'pending' } : s))
+      );
+    }
+  }, []);
+
+  const handleUpdateRoutingPolicy = useCallback(
+    async (partial: Partial<ModelRoutingPolicy>) => {
+      const res = await fetch('/api/config', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ routingPolicy: partial }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || '更新模型路由失败。');
+      }
+      setServerConfig(data as ServerConfigInfo);
     },
     []
   );
+
+  const handleResetRoutingPolicy = useCallback(async () => {
+    const res = await fetch('/api/config', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reset: true }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || '恢复默认模型路由失败。');
+    }
+    setServerConfig(data as ServerConfigInfo);
+  }, []);
 
   // Derived metrics & diff blocks
   const originalMetrics = useMemo(
@@ -232,7 +293,6 @@ export default function AppShell() {
     [styleProfiles, activeStyleId]
   );
 
-  // Paragraph Diff Accept / Reject handlers
   const handleToggleParagraphDecision = useCallback(
     (idx: number, decision: ParagraphDecision) => {
       pushUndoSnapshot(optimizedText, paragraphDecisions);
@@ -300,7 +360,7 @@ export default function AppShell() {
     pushUndoSnapshot,
   ]);
 
-  // Run AI Writing Style Diagnosis
+  // Run AI Writing Style Diagnosis (DeepSeek Flash by default, cancellable)
   const handleRunDiagnosis = useCallback(async () => {
     setErrorMessage(null);
     const trimmed = originalText.trim();
@@ -313,15 +373,20 @@ export default function AppShell() {
       return;
     }
 
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+
     setIsDiagnosing(true);
     setProgressPercent(28);
-    setProgressLabel('正在进行 13 维文风特征诊断…');
+    setProgressLabel('正在调用 DeepSeek 进行 13 维文风特征诊断…');
 
     try {
       const res = await fetch('/api/diagnose', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: trimmed }),
+        signal: controller.signal,
       });
 
       const data = await res.json();
@@ -337,16 +402,24 @@ export default function AppShell() {
       setProgressLabel(`诊断完成 · 识别 ${data.issues?.length ?? 0} 处文风特征`);
       setActiveSection('diagnose');
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setProgressPercent(0);
+        setProgressLabel('已取消诊断请求');
+        return;
+      }
       const msg = err instanceof Error ? err.message : '文章诊断请求失败，请重试。';
       setErrorMessage(msg);
       setProgressPercent(0);
       setProgressLabel('诊断未完成');
     } finally {
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
       setIsDiagnosing(false);
     }
   }, [originalText, handleRecordUsage]);
 
-  // Run 6-Stage Optimization Pipeline via SSE
+  // Run 6-Stage Optimization Pipeline via SSE with live prose streaming & AbortController
   const handleRunOptimization = useCallback(async () => {
     setErrorMessage(null);
     const trimmed = originalText.trim();
@@ -369,9 +442,13 @@ export default function AppShell() {
       pushUndoSnapshot(optimizedText, paragraphDecisions);
     }
 
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+
     setIsOptimizing(true);
     setProgressPercent(8);
-    setProgressLabel('启动六阶段自然化引擎…');
+    setProgressLabel('启动 DeepSeek 六阶段自然化引擎…');
     setStages(
       INITIAL_PIPELINE_STAGES.map((s, idx) => ({
         ...s,
@@ -392,6 +469,7 @@ export default function AppShell() {
           customInstruction,
           styleProfile: activeStyleProfile,
         }),
+        signal: controller.signal,
       });
 
       if (!res.ok) {
@@ -449,6 +527,13 @@ export default function AppShell() {
                   : s
               )
             );
+          } else if (eventName === 'delta') {
+            const deltaEvent = payload as { delta?: string; reset?: boolean };
+            if (deltaEvent.reset) {
+              setOptimizedText('');
+            } else if (deltaEvent.delta) {
+              setOptimizedText((prev) => prev + deltaEvent.delta);
+            }
           } else if (eventName === 'complete') {
             finalResult = payload as OptimizationResult;
           } else if (eventName === 'error') {
@@ -491,11 +576,16 @@ export default function AppShell() {
       setParagraphDecisions({});
       setProgressPercent(100);
       setProgressLabel(
-        `润色完成 · 耗时调用 ${completed.usage.calls} 次 · ${completed.usage.totalTokens.toLocaleString()} tokens`
+        `润色完成 · 调用 ${completed.usage.calls} 次 · ${completed.usage.totalTokens.toLocaleString()} tokens`
       );
       setStages((prev) => prev.map((s) => ({ ...s, status: 'completed' })));
       handleRecordUsage('optimize', completed.usage);
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setProgressPercent(0);
+        setProgressLabel('已取消润色任务');
+        return;
+      }
       const msg = err instanceof Error ? err.message : '润色失败，请稍后重试。';
       setErrorMessage(msg);
       setProgressPercent(0);
@@ -504,6 +594,9 @@ export default function AppShell() {
         prev.map((s) => (s.status === 'running' ? { ...s, status: 'error' } : s))
       );
     } finally {
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
       setIsOptimizing(false);
     }
   }, [
@@ -520,7 +613,6 @@ export default function AppShell() {
     handleRecordUsage,
   ]);
 
-  // Opt-in Save to Local History
   const handleSaveToHistory = useCallback(() => {
     if (!optimizationResult) return;
     const record: HistoryRecord = {
@@ -579,7 +671,6 @@ export default function AppShell() {
     saveHistory([]);
   }, []);
 
-  // Style Profiles CRUD
   const handleSaveStyleProfile = useCallback((profile: StyleProfile) => {
     setStyleProfiles((prev) => {
       const exists = prev.some((p) => p.id === profile.id);
@@ -605,7 +696,6 @@ export default function AppShell() {
     [activeStyleId]
   );
 
-  // One-click clear ALL local data
   const handleClearAllData = useCallback(() => {
     clearAllLocalData();
     setHistoryRecords([]);
@@ -675,6 +765,7 @@ export default function AppShell() {
                 error={errorMessage}
                 onOptimize={handleRunOptimization}
                 onDiagnose={handleRunDiagnosis}
+                onCancelTask={handleCancelActiveTask}
                 onSaveToHistory={handleSaveToHistory}
                 savedNotice={savedNotice}
                 isLongArticle={isLongArticle}
@@ -690,6 +781,7 @@ export default function AppShell() {
                 isDiagnosing={isDiagnosing}
                 error={errorMessage}
                 onRunDiagnosis={handleRunDiagnosis}
+                onCancelTask={handleCancelActiveTask}
                 onGoToWorkbench={() => setActiveSection('workbench')}
               />
             )}
@@ -745,6 +837,11 @@ export default function AppShell() {
                 usageLedger={usageLedger}
                 historyCount={historyRecords.length}
                 styleCount={styleProfiles.length}
+                onUpdateRoutingPolicy={handleUpdateRoutingPolicy}
+                onResetRoutingPolicy={handleResetRoutingPolicy}
+                onConnectionTestUsage={(usage) =>
+                  handleRecordUsage('connection_test', usage)
+                }
                 onClearAllData={handleClearAllData}
               />
             )}

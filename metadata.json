@@ -2,7 +2,5 @@
   "name": "HumanText — 人话实验室",
   "description": "AI文章自然化优化与文风诊断平台，保护原文思想与事实，消除机械表达，打造具有个人风格的自然中文与双语写作体验。",
   "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
+  "majorCapabilities": []
 }

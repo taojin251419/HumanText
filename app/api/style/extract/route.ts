@@ -1,75 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ThinkingLevel, Type, type Schema } from '@google/genai';
-import { APP_LIMITS, getServerModelConfig } from '@/lib/config';
+import { APP_LIMITS, getActiveRoutingPolicy } from '@/lib/config';
 import {
-  GeminiServiceError,
-  generateStructuredJson,
+  DeepSeekServiceError,
+  generateDeepSeekJson,
   wrapUntrustedBlock,
-} from '@/lib/gemini-server';
+} from '@/lib/deepseek-server';
 import { extractClientKey, globalApiRateLimiter } from '@/lib/rate-limit';
 
-const STYLE_EXTRACT_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    suggestedName: {
-      type: Type.STRING,
-      description: '为该写作风格档案拟定一个简短准确的中文名称（4-12字）',
-    },
-    description: {
-      type: Type.STRING,
-      description: '一句话概括该作者的核心行文气质（15-40字）',
-    },
-    vocabulary: {
-      type: Type.STRING,
-      description: '常用词汇特征与选词倾向（总结规律，禁止直接整段照抄原文）',
-    },
-    sentenceLength: {
-      type: Type.STRING,
-      description: '句子长度、长短句搭配与停顿节奏特征',
-    },
-    paragraphRhythm: {
-      type: Type.STRING,
-      description: '段落长度分布与信息推进节奏',
-    },
-    punctuationHabits: {
-      type: Type.STRING,
-      description: '标点符号使用偏好（如逗号、句号、冒号、破折号、引号习惯）',
-    },
-    narrativePerspective: {
-      type: Type.STRING,
-      description: '叙事视角与与读者的距离感（如第一人称平视、第三人称克制观察等）',
-    },
-    emotionalExpression: {
-      type: Type.STRING,
-      description: '情绪表达浓度、克制程度与温度特征',
-    },
-    opinionPresentation: {
-      type: Type.STRING,
-      description: '观点亮明方式、反驳习惯与保留边界的表达方式',
-    },
-    openingAndClosing: {
-      type: Type.STRING,
-      description: '开头切入方式与结尾收束习惯',
-    },
-    logicalOrganization: {
-      type: Type.STRING,
-      description: '逻辑组织方式（如案例切入再归纳、现象拆解、因果推演等）',
-    },
-  },
-  required: [
-    'suggestedName',
-    'description',
-    'vocabulary',
-    'sentenceLength',
-    'paragraphRhythm',
-    'punctuationHabits',
-    'narrativePerspective',
-    'emotionalExpression',
-    'opinionPresentation',
-    'openingAndClosing',
-    'logicalOrganization',
-  ],
-};
+export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   const clientKey = extractClientKey(req.headers);
@@ -120,8 +58,8 @@ export async function POST(req: NextRequest) {
     .join('\n\n');
 
   try {
-    const { primaryModel, fastModel } = getServerModelConfig();
-    const { data, usage } = await generateStructuredJson<{
+    const routing = getActiveRoutingPolicy();
+    const { data, usage } = await generateDeepSeekJson<{
       suggestedName: string;
       description: string;
       vocabulary: string;
@@ -134,18 +72,32 @@ export async function POST(req: NextRequest) {
       openingAndClosing: string;
       logicalOrganization: string;
     }>({
-      model: primaryModel,
-      fallbackModel: fastModel,
-      thinkingLevel: ThinkingLevel.LOW,
+      model: routing.styleExtract,
+      enableThinking: false,
+      signal: req.signal,
       systemInstruction: `你是 HumanText（人话实验室）的文风分析专家。
 你的任务是从作者提供的多篇本人原创文章中，提炼出结构化、可编辑、可复用的【个人写作风格配置】。
 重要要求：
 1. 只提炼语言习惯、节奏、视角与逻辑规律，绝不要直接复制粘贴样本文章的段落或故事内容。
-2. 描述要具体、可操作，让后续润色阶段能够真正照此模仿行文习惯，而不是空泛的“流畅自然、通俗易懂”。`,
+2. 描述要具体、可操作，让后续润色阶段能够真正照此模仿行文习惯，而不是空泛的“流畅自然、通俗易懂”。
+
+请严格返回包含以下 11 个字符串键的 JSON 对象：
+{
+  "suggestedName": "4-12字中文风格名称",
+  "description": "15-40字一句话概括整体气质",
+  "vocabulary": "常用词汇特征与选词倾向",
+  "sentenceLength": "句子长度与长短句搭配节奏",
+  "paragraphRhythm": "段落长度分布与推进节奏",
+  "punctuationHabits": "标点符号使用偏好",
+  "narrativePerspective": "叙事视角与读者距离感",
+  "emotionalExpression": "情绪表达浓度与克制程度",
+  "opinionPresentation": "观点亮明与保留边界的方式",
+  "openingAndClosing": "开头切入与结尾收束习惯",
+  "logicalOrganization": "逻辑组织方式"
+}`,
       contents: `请分析以下 ${cleanedSamples.length} 篇本人原创文章，提取九维个人写作风格特征：
 
 ${wrapUntrustedBlock('user_samples', combinedSamples)}`,
-      responseSchema: STYLE_EXTRACT_SCHEMA,
     });
 
     return NextResponse.json({
@@ -167,9 +119,9 @@ ${wrapUntrustedBlock('user_samples', combinedSamples)}`,
     });
   } catch (err) {
     const serviceErr =
-      err instanceof GeminiServiceError
+      err instanceof DeepSeekServiceError
         ? err
-        : new GeminiServiceError('个人风格提取失败，请稍后重试。', 502, 'STYLE_EXTRACT_FAILED');
+        : new DeepSeekServiceError('个人风格提取失败，请稍后重试。', 502, 'STYLE_EXTRACT_FAILED');
     return NextResponse.json(
       { error: serviceErr.message, code: serviceErr.code },
       { status: serviceErr.statusCode }

@@ -25,6 +25,16 @@ export type PlatformId =
 
 export type EmojiLevel = 'none' | 'minimal' | 'moderate';
 
+export type DeepSeekModelId = 'deepseek-v4-pro' | 'deepseek-flash';
+
+export interface ModelRoutingPolicy {
+  diagnose: DeepSeekModelId;
+  standardOptimize: DeepSeekModelId;
+  deepOptimize: DeepSeekModelId;
+  styleExtract: DeepSeekModelId;
+  enableThinkingOnDeep: boolean;
+}
+
 export interface PlatformOptions {
   targetWordCount?: number;
   paragraphCount?: number;
@@ -137,7 +147,8 @@ export interface ApiCallUsage {
   outputTokens: number;
   totalTokens: number;
   model: string;
-  estimatedCostUsd: number | null;
+  estimatedCostUsd: number;
+  estimatedCostCny: number;
   costNote: string;
 }
 
@@ -199,26 +210,45 @@ export interface UsageLedger {
   totalOutputTokens: number;
   totalTokens: number;
   estimatedCostUsd: number;
+  estimatedCostCny: number;
   lastUpdatedAt: string | null;
   recentEvents: Array<{
     id: string;
     timestamp: string;
-    action: 'diagnose' | 'optimize' | 'style_extract';
+    action: 'diagnose' | 'optimize' | 'style_extract' | 'connection_test';
     model: string;
     calls: number;
     inputTokens: number;
     outputTokens: number;
     totalTokens: number;
-    estimatedCostUsd: number | null;
+    estimatedCostUsd: number;
+    estimatedCostCny: number;
   }>;
 }
 
 export interface ServerConfigInfo {
-  primaryModel: string;
-  fastModel: string;
+  provider: 'DeepSeek Official API';
+  baseUrl: string;
+  proModel: DeepSeekModelId;
+  flashModel: DeepSeekModelId;
+  routingPolicy: ModelRoutingPolicy;
   maxInputChars: number;
   longArticleThreshold: number;
   rateLimitPerMinute: number;
+  dailyCallLimit: number;
+  dailyCallsUsed: number;
+  dailyDateKey: string;
   pricingReferenceNote: string;
   apiKeyConfigured: boolean;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  provider: string;
+  baseUrl: string;
+  model: DeepSeekModelId;
+  latencyMs: number;
+  message: string;
+  usage?: ApiCallUsage;
+  testedAt: string;
 }

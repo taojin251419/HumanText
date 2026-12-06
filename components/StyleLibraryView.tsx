@@ -8,6 +8,7 @@ import {
   Plus,
   Save,
   Sparkles,
+  Square,
   Trash2,
 } from 'lucide-react';
 import { PERSONAL_STYLE_SAMPLES } from '@/lib/samples';
@@ -84,6 +85,14 @@ export default function StyleLibraryView({
   const [error, setError] = useState<string | null>(null);
   const [savedFeedback, setSavedFeedback] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const handleCancelExtract = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setIsExtracting(false);
+    setError('已取消本次个人风格提取。');
+  };
 
   const handleLoadDemoSamples = () => {
     setSamples([...PERSONAL_STYLE_SAMPLES]);
@@ -129,12 +138,17 @@ export default function StyleLibraryView({
       return;
     }
 
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setIsExtracting(true);
     try {
       const res = await fetch('/api/style/extract', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ samples: validSamples }),
+        signal: controller.signal,
       });
 
       const data = await res.json();
@@ -153,8 +167,15 @@ export default function StyleLibraryView({
       };
       setEditingProfile(draft);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '风格提取失败，请稍后重试。');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError('已取消本次个人风格提取。');
+      } else {
+        setError(err instanceof Error ? err.message : '风格提取失败，请稍后重试。');
+      }
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setIsExtracting(false);
     }
   };
@@ -376,19 +397,31 @@ export default function StyleLibraryView({
                   <span className="text-[11px] text-[#7B7F7B]">已达 5 篇上限</span>
                 )}
 
-                <button
-                  type="button"
-                  onClick={handleExtractStyle}
-                  disabled={isExtracting}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#3E6B53] px-4 py-1.5 text-xs font-medium text-[#F7F6F2] transition-colors hover:bg-[#315743] disabled:opacity-55 whitespace-nowrap"
-                >
-                  {isExtracting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-3.5 w-3.5" />
+                <div className="flex items-center gap-2">
+                  {isExtracting && (
+                    <button
+                      type="button"
+                      onClick={handleCancelExtract}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#DFC0C0] bg-[#FAF0F0] px-2.5 py-1.5 text-xs font-medium text-[#8C3333] transition-colors hover:bg-[#F3E2E2] dark:border-[#4F2D2D] dark:bg-[#2A1B1B] dark:text-[#EAA8A8] whitespace-nowrap"
+                    >
+                      <Square className="h-3 w-3" />
+                      取消
+                    </button>
                   )}
-                  {isExtracting ? '正在提取风格特征…' : '提取个人风格'}
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleExtractStyle}
+                    disabled={isExtracting}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#3E6B53] px-4 py-1.5 text-xs font-medium text-[#F7F6F2] transition-colors hover:bg-[#315743] disabled:opacity-55 whitespace-nowrap"
+                  >
+                    {isExtracting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    {isExtracting ? '正在提取风格特征…' : '提取个人风格'}
+                  </button>
+                </div>
               </div>
             </section>
           </div>
